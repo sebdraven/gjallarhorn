@@ -38,6 +38,14 @@ keeps the certificates already collected.
 | `GJALLARHORN_LOG_LIST_REFRESH` | `6h` | Log list refresh period (Go duration). |
 | `GJALLARHORN_CONCURRENCY` | `4` | Concurrent requests per log. |
 
+Read by `docker compose` only:
+
+| Variable | Default | |
+|---|---|---|
+| `GJALLARHORN_IMAGE_TAG` | `latest` | Tag of `ghcr.io/sebdraven/gjallarhorn` to run: `latest` or a release (`1.2.3`, `1.2`) for tagged releases, `edge` or `sha-<commit>` for main. |
+| `GJALLARHORN_HOST_PORT` | `8080` | Host port bound on `127.0.0.1`, forwarded to the container's port 8080. |
+| `POSTGRES_PASSWORD` | — | Required. Password of the bundled PostgreSQL; must match the DSN. |
+
 `gjallarhorn -version` prints the version injected at build time with
 `-ldflags "-X main.version=…"`.
 
@@ -49,7 +57,8 @@ docker compose up -d
 curl -s localhost:8080/healthz
 ```
 
-The API is published on `127.0.0.1` only. Logs are JSON on stderr.
+The API is published on `127.0.0.1:${GJALLARHORN_HOST_PORT:-8080}` only. Logs
+are JSON on stderr.
 
 ## API
 
