@@ -16,8 +16,8 @@ import (
 )
 
 var (
-	partial404 = errors.New("tile/data/x001/234.p/17: unexpected status code 404")
-	full404    = errors.New("tile/data/x001/234: unexpected status code 404")
+	errPartial404 = errors.New("tile/data/x001/234.p/17: unexpected status code 404")
+	errFull404    = errors.New("tile/data/x001/234: unexpected status code 404")
 )
 
 func TestIsPartialTileNotFound(t *testing.T) {
@@ -26,11 +26,11 @@ func TestIsPartialTileNotFound(t *testing.T) {
 		want bool
 	}{
 		{nil, false},
-		{partial404, true},
-		{fmt.Errorf("fetching entries at 300: %w", partial404), true},
+		{errPartial404, true},
+		{fmt.Errorf("fetching entries at 300: %w", errPartial404), true},
 		{errors.New("tile/0/x001/234.p/17: unexpected status code 404"), true},
 		{errors.New("tile/names/x001/234.p/17: unexpected status code 404"), true},
-		{full404, false},
+		{errFull404, false},
 		{errors.New("tile/data/x001/234.p/17: unexpected status code 403"), false},
 		{errors.New("tile/data/x001/234.p/17: unexpected status code 503"), false},
 		{errors.New("tile/data/x001/234.p/17: context deadline exceeded"), false},
@@ -127,7 +127,7 @@ func runUntilRecordedError(t *testing.T, errs ...error) (int, error) {
 }
 
 func TestPartialTile404RetriedThenRecorded(t *testing.T) {
-	n, err := runUntilRecordedError(t, partial404, partial404, partial404, partial404)
+	n, err := runUntilRecordedError(t, errPartial404, errPartial404, errPartial404, errPartial404)
 	if n != 4 {
 		t.Fatalf("error recorded after %d checkpoints, want 4 (three immediate retries)", n)
 	}
@@ -137,15 +137,15 @@ func TestPartialTile404RetriedThenRecorded(t *testing.T) {
 }
 
 func TestPartialTileRetriesResetAfterSuccess(t *testing.T) {
-	n, _ := runUntilRecordedError(t, partial404, partial404, nil,
-		partial404, partial404, partial404, partial404)
+	n, _ := runUntilRecordedError(t, errPartial404, errPartial404, nil,
+		errPartial404, errPartial404, errPartial404, errPartial404)
 	if n != 7 {
 		t.Fatalf("error recorded after %d checkpoints, want 7", n)
 	}
 }
 
 func TestFullTile404NotRetried(t *testing.T) {
-	n, err := runUntilRecordedError(t, full404, partial404)
+	n, err := runUntilRecordedError(t, errFull404, errPartial404)
 	if n != 1 {
 		t.Fatalf("error recorded after %d checkpoints, want 1", n)
 	}
