@@ -1,1 +1,133 @@
 # gjallarhorn
+
+Gjallarhorn is a daemon that follows Certificate Transparency logs continuously,
+keeps only the certificates with a name under a watched domain, and serves them
+over an authenticated HTTP API.
+
+```
+ ┌──────────┐  PUT /v1/watch          ┌──────────────┐   GET /v1/certs    ┌────────┐
+ │ Heimdall │ ──────────────────────▶ │  Gjallarhorn │ ◀───────────────── │ mcp-ct │
+ └──────────┘  (pushes the watchlist) │              │   GET /v1/status   └────────┘
+                                      │ tails CT logs│
+                                      │ stores hits  │
+                                      └──────┬───────┘
+                         Static CT tiles     │      PostgreSQL
+                     ◀───────────────────────┴──────────────▶
+```
+
+- **Heimdall** owns the list of domains to watch and pushes it (full resync or
+  unit add/remove).
+- **Gjallarhorn** reads the Chrome log list, tails every usable or qualified
+  Static CT log from its current size, parses each entry, and stores the
+  certificates whose DNS names equal, or are subdomains of, a watched FQDN.
+- **mcp-ct** reads the API to answer questions about a domain's certificates.
+
+A name matches a watched FQDN when it is equal to it or one of its subdomains;
+`*.example.com` counts as `example.com`. Removing a domain from the watchlist
+keeps the certificates already collected.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `GJALLARHORN_PG_DSN` | — | Required. PostgreSQL DSN. Migrations run at startup. |
+| `GJALLARHORN_TOKEN` | — | Required. Bearer token for every route except `/healthz`. |
+| `GJALLARHORN_CONTACT` | — | Required. E-mail address or `https://` URL, sent to logs in the User-Agent. |
+| `GJALLARHORN_HTTP_ADDR` | `:8080` | Listen address. |
+| `GJALLARHORN_LOG_LIST_URL` | `https://www.gstatic.com/ct/log_list/v3/log_list.json` | Log list v3. |
+| `GJALLARHORN_LOG_LIST_REFRESH` | `6h` | Log list refresh period (Go duration). |
+| `GJALLARHORN_CONCURRENCY` | `4` | Concurrent requests per log. |
+
+`gjallarhorn -version` prints the version injected at build time with
+`-ldflags "-X main.version=…"`.
+
+## Running
+
+```sh
+cp .env.example .env   # fill in the token, contact and passwords
+docker compose up -d
+curl -s localhost:8080/healthz
+```
+
+The API is published on `127.0.0.1` only. Logs are JSON on stderr.
+
+## API
+
+Every route except `/healthz` requires `Authorization: Bearer $GJALLARHORN_TOKEN`.
+FQDNs must be lowercase, contain at least one dot and carry no scheme, path,
+port, wildcard or trailing dot; anything else gets a `400`.
+
+| Route | |
+|---|---|
+| `GET /healthz` | Liveness, no authentication. |
+| `GET /v1/watch` | Watched domains. |
+| `PUT /v1/watch[?source=…]` | Replace the whole watchlist with the JSON array in the body. Returns `added`, `removed`, `total`. |
+| `PUT /v1/watch/{fqdn}[?source=…]` | Add one domain (idempotent, returns `created`). |
+| `DELETE /v1/watch/{fqdn}` | Remove one domain (idempotent, returns `removed`). |
+| `GET /v1/certs?domain=…` | Certificates for a domain, newest `not_before` first. |
+| `GET /v1/status` | Per-log progress, watchlist size, stored certificates. |
+
+`/v1/certs` parameters:
+
+- `domain` (required): the FQDN to look up.
+- `include_subdomains` (default `false`): also return certificates for names under `domain`.
+- `since` (RFC 3339): only certificates first stored at or after this time (`first_seen_at`).
+- `limit` (default 500, max 5000): `truncated` is `true` when more results exist.
+
+`watch` tells "nothing seen" apart from "not watched": `watched` is true when the
+domain or one of its parents is on the watchlist, `fqdn` is that entry and
+`since` when it was added.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  'localhost:8080/v1/certs?domain=example.com&include_subdomains=true'
+```
+
+```json
+{
+  "domain": "example.com",
+  "include_subdomains": true,
+  "since": null,
+  "watch": { "watched": true, "fqdn": "example.com", "since": "2026-12-01T09:00:00Z" },
+  "count": 1,
+  "truncated": false,
+  "certs": [
+    {
+      "sha256": "3f1c0d6e9a4b7c2d8e5f1a0b3c6d9e2f5a8b1c4d7e0f3a6b9c2d5e8f1a4b7c0d",
+      "serial": "4a1f0c9e2b7d3e8f5a6c1b0d9e2f7a3c",
+      "issuer": "CN=E7,O=Let's Encrypt,C=US",
+      "not_before": "2026-12-06T22:14:03Z",
+      "not_after": "2027-03-06T22:14:02Z",
+      "dns_names": ["*.example.com", "example.com"],
+      "is_precert": true,
+      "first_seen_at": "2026-12-06T23:14:09Z",
+      "logs": [
+        { "log_id": "TnWjJ1yaEMM4W2zU3z9S6x3w4I4bjWnAsfpksWKaOd8=", "leaf_index": 812734512, "log_timestamp": "2026-12-06T23:14:04Z" }
+      ]
+    }
+  ]
+}
+```
+
+`/v1/status` returns, for each log ever tailed, `log_id`, `url`, `next_index`,
+`last_checkpoint_size`, `lag` (entries behind the last checkpoint),
+`last_success_at`, `last_error` and `last_error_at`, plus `watchlist_size` and
+`certs_stored`.
+
+## Limits
+
+- No history: a log seen for the first time is tailed from its current size.
+  Certificates logged before that, or while a watched domain was not on the
+  watchlist, are not collected.
+- Only Static CT (tiled) logs are covered. RFC 6962 logs are not tailed yet.
+- A precertificate and its final certificate are stored as two entries with
+  different `sha256`.
+
+## Development
+
+```sh
+go vet ./...
+go test ./...
+```
+
+Unit tests need neither network nor database.
