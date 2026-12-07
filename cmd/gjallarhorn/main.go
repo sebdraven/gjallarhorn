@@ -30,24 +30,26 @@ func main() {
 		return
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	cfg, err := config.Load(os.LookupEnv)
+	if err != nil {
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("fatal", "err", fmt.Errorf("configuration: %w", err))
+		os.Exit(1)
+	}
+
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
-	if err := run(logger); err != nil {
+	if err := run(cfg, logger); err != nil {
 		logger.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
-	cfg, err := config.Load(os.LookupEnv)
-	if err != nil {
-		return fmt.Errorf("configuration: %w", err)
-	}
-
+func run(cfg *config.Config, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger.Info("starting", "version", version, "http_addr", cfg.HTTPAddr, "log_list", cfg.LogListURL)
+	logger.Info("starting", "version", version, "http_addr", cfg.HTTPAddr, "log_list", cfg.LogListURL,
+		"log_level", cfg.LogLevel)
 
 	st, err := store.Open(ctx, cfg.PGDSN)
 	if err != nil {

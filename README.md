@@ -40,6 +40,7 @@ keeps the certificates already collected.
 | `GJALLARHORN_LOG_LIST_URL` | `https://www.gstatic.com/ct/log_list/v3/log_list.json` | Log list v3. |
 | `GJALLARHORN_LOG_LIST_REFRESH` | `6h` | Log list refresh period (Go duration). |
 | `GJALLARHORN_CONCURRENCY` | `4` | Concurrent requests per log. |
+| `GJALLARHORN_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`, case-insensitive. The CT log client only logs warnings and errors, except at `debug`. |
 
 Read by `docker compose` only:
 
