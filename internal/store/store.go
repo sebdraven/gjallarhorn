@@ -71,7 +71,8 @@ func (s *Store) NextIndex(ctx context.Context, logID string) (int64, bool, error
 }
 
 // Commit writes the sightings and then the log progress in one transaction,
-// so next_index never moves past a match that is not stored.
+// so next_index never moves past a match that is not stored. It follows a
+// successful read, so it clears the error state.
 func (s *Store) Commit(ctx context.Context, p Progress, sightings []Sighting) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		b := &pgx.Batch{}
@@ -100,10 +101,25 @@ func (s *Store) Commit(ctx context.Context, p Progress, sightings []Sighting) er
 				url = EXCLUDED.url,
 				next_index = EXCLUDED.next_index,
 				last_checkpoint_size = EXCLUDED.last_checkpoint_size,
-				last_success_at = EXCLUDED.last_success_at`,
+				last_success_at = EXCLUDED.last_success_at,
+				last_error = NULL,
+				last_error_at = NULL,
+				consecutive_failures = 0`,
 			p.LogID, p.URL, p.NextIndex, p.CheckpointSize)
 		return tx.SendBatch(ctx, b).Close()
 	})
+}
+
+// RecordCheckpoint stores the latest checkpoint size without touching next_index.
+func (s *Store) RecordCheckpoint(ctx context.Context, logID, url string, size int64) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO logs (log_id, url, last_checkpoint_size, last_checkpoint_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (log_id) DO UPDATE SET
+			url = EXCLUDED.url,
+			last_checkpoint_size = EXCLUDED.last_checkpoint_size,
+			last_checkpoint_at = EXCLUDED.last_checkpoint_at`,
+		logID, url, size)
+	return err
 }
 
 func (s *Store) RecordError(ctx context.Context, logID, url string, cause error) error {
@@ -111,12 +127,13 @@ func (s *Store) RecordError(ctx context.Context, logID, url string, cause error)
 	if len(msg) > maxErrorLen {
 		msg = msg[:maxErrorLen]
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO logs (log_id, url, last_error, last_error_at)
-		VALUES ($1, $2, $3, now())
+	_, err := s.pool.Exec(ctx, `INSERT INTO logs (log_id, url, last_error, last_error_at, consecutive_failures)
+		VALUES ($1, $2, $3, now(), 1)
 		ON CONFLICT (log_id) DO UPDATE SET
 			url = EXCLUDED.url,
 			last_error = EXCLUDED.last_error,
-			last_error_at = EXCLUDED.last_error_at`,
+			last_error_at = EXCLUDED.last_error_at,
+			consecutive_failures = logs.consecutive_failures + 1`,
 		logID, url, msg)
 	return err
 }
@@ -251,18 +268,20 @@ func (s *Store) Status(ctx context.Context) (*Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT log_id, url, next_index, last_checkpoint_size,
-		last_success_at, last_error, last_error_at FROM logs ORDER BY url, log_id`)
+	rows, err := s.pool.Query(ctx, `SELECT log_id, url, next_index, last_checkpoint_size, last_checkpoint_at,
+		last_success_at, last_error, last_error_at, consecutive_failures FROM logs ORDER BY url, log_id`)
 	if err != nil {
 		return nil, err
 	}
 	st.Logs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (LogStatus, error) {
 		var l LogStatus
-		err := row.Scan(&l.LogID, &l.URL, &l.NextIndex, &l.LastCheckpointSize, &l.LastSuccessAt, &l.LastError, &l.LastErrorAt)
+		err := row.Scan(&l.LogID, &l.URL, &l.NextIndex, &l.LastCheckpointSize, &l.LastCheckpointAt,
+			&l.LastSuccessAt, &l.LastError, &l.LastErrorAt, &l.ConsecutiveFailures)
 		if l.NextIndex != nil {
 			lag := max(l.LastCheckpointSize-*l.NextIndex, 0)
 			l.Lag = &lag
 		}
+		l.LastCheckpointAt = utc(l.LastCheckpointAt)
 		l.LastSuccessAt, l.LastErrorAt = utc(l.LastSuccessAt), utc(l.LastErrorAt)
 		return l, err
 	})

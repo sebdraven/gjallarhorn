@@ -54,14 +54,16 @@ type CertRecord struct {
 }
 
 type LogStatus struct {
-	LogID              string     `json:"log_id"`
-	URL                string     `json:"url"`
-	NextIndex          *int64     `json:"next_index"`
-	LastCheckpointSize int64      `json:"last_checkpoint_size"`
-	Lag                *int64     `json:"lag"`
-	LastSuccessAt      *time.Time `json:"last_success_at"`
-	LastError          *string    `json:"last_error"`
-	LastErrorAt        *time.Time `json:"last_error_at"`
+	LogID               string     `json:"log_id"`
+	URL                 string     `json:"url"`
+	NextIndex           *int64     `json:"next_index"`
+	LastCheckpointSize  int64      `json:"last_checkpoint_size"`
+	LastCheckpointAt    *time.Time `json:"last_checkpoint_at"`
+	Lag                 *int64     `json:"lag"`
+	LastSuccessAt       *time.Time `json:"last_success_at"`
+	LastError           *string    `json:"last_error"`
+	LastErrorAt         *time.Time `json:"last_error_at"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
 }
 
 type Status struct {
