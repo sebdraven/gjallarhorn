@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/mail"
 	"net/url"
 	"strconv"
@@ -25,6 +26,7 @@ type Config struct {
 	LogListRefresh time.Duration
 	Contact        string
 	Concurrency    int
+	LogLevel       slog.Level
 }
 
 // Load reads the configuration through lookup, normally os.LookupEnv.
@@ -44,6 +46,7 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		LogListRefresh: DefaultLogListRefresh,
 		Contact:        get("GJALLARHORN_CONTACT", ""),
 		Concurrency:    DefaultConcurrency,
+		LogLevel:       slog.LevelInfo,
 	}
 
 	var errs []error
@@ -76,6 +79,15 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 
+	if v := get("GJALLARHORN_LOG_LEVEL", ""); v != "" {
+		l, err := parseLogLevel(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("GJALLARHORN_LOG_LEVEL: %w", err))
+		} else {
+			c.LogLevel = l
+		}
+	}
+
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -89,6 +101,20 @@ func (c *Config) UserAgent(version string) string {
 		contact = "+" + contact
 	}
 	return fmt.Sprintf("gjallarhorn/%s (%s)", version, contact)
+}
+
+func parseLogLevel(v string) (slog.Level, error) {
+	switch strings.ToLower(v) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	}
+	return 0, fmt.Errorf("invalid level %q (debug, info, warn or error)", v)
 }
 
 func validateContact(contact string) error {

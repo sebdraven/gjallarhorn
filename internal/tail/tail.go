@@ -22,6 +22,7 @@ type Factory func(loglist.Log) (Tailer, error)
 type Store interface {
 	NextIndex(ctx context.Context, logID string) (int64, bool, error)
 	Commit(ctx context.Context, p store.Progress, sightings []store.Sighting) error
+	RecordCheckpoint(ctx context.Context, logID, url string, size int64) error
 	RecordError(ctx context.Context, logID, url string, err error) error
 }
 

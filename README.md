@@ -40,6 +40,7 @@ keeps the certificates already collected.
 | `GJALLARHORN_LOG_LIST_URL` | `https://www.gstatic.com/ct/log_list/v3/log_list.json` | Log list v3. |
 | `GJALLARHORN_LOG_LIST_REFRESH` | `6h` | Log list refresh period (Go duration). |
 | `GJALLARHORN_CONCURRENCY` | `4` | Concurrent requests per log. |
+| `GJALLARHORN_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`, case-insensitive. The CT log client only logs warnings and errors, except at `debug`. |
 
 Read by `docker compose` only:
 
@@ -61,7 +62,9 @@ curl -s localhost:8080/healthz
 ```
 
 The API is published on `127.0.0.1:${GJALLARHORN_HOST_PORT:-8080}` only. Logs
-are JSON on stderr.
+are JSON on stderr; each tailer logs a `tail progress` line at most once a
+minute while it advances. Docker rotates each container's log at 50 MB and
+keeps five files.
 
 ## API
 
@@ -122,9 +125,20 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 ```
 
 `/v1/status` returns, for each log ever tailed, `log_id`, `url`, `next_index`,
-`last_checkpoint_size`, `lag` (entries behind the last checkpoint),
-`last_success_at`, `last_error` and `last_error_at`, plus `watchlist_size` and
-`certs_stored`.
+`last_checkpoint_size`, `last_checkpoint_at`, `lag` (entries behind the last
+checkpoint), `last_success_at`, `last_error`, `last_error_at` and
+`consecutive_failures`, plus `watchlist_size` and `certs_stored`.
+
+- `last_checkpoint_size` and `last_checkpoint_at` are updated each time a
+  checkpoint is fetched, even if reading the entries then fails, so `lag` keeps
+  growing on a log that is stuck.
+- `consecutive_failures` counts the failed cycles since the last successful
+  one. A log is failing when it is non-zero; `last_error` is then the current
+  error. A successful cycle resets it to 0 and clears `last_error` and
+  `last_error_at`.
+- A 404 on a partial tile (a growing log may have replaced it with the full
+  tile) is retried at once on a new checkpoint, up to three times, before it
+  counts as a failure.
 
 ## Limits
 

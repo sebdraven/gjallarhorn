@@ -58,12 +58,13 @@ type commitCall struct {
 }
 
 type fakeStore struct {
-	mu       sync.Mutex
-	next     int64
-	known    bool
-	commits  []commitCall
-	errs     []error
-	errAdded chan struct{}
+	mu          sync.Mutex
+	next        int64
+	known       bool
+	commits     []commitCall
+	checkpoints []int64
+	errs        []error
+	errAdded    chan struct{}
 }
 
 func (s *fakeStore) NextIndex(context.Context, string) (int64, bool, error) {
@@ -81,6 +82,13 @@ func (s *fakeStore) Commit(_ context.Context, p store.Progress, sightings []stor
 	}
 	s.commits = append(s.commits, c)
 	s.next, s.known = p.NextIndex, true
+	return nil
+}
+
+func (s *fakeStore) RecordCheckpoint(_ context.Context, _, _ string, size int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkpoints = append(s.checkpoints, size)
 	return nil
 }
 
