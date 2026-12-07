@@ -18,8 +18,11 @@ over an authenticated HTTP API.
 - **Heimdall** owns the list of domains to watch and pushes it (full resync or
   unit add/remove).
 - **Gjallarhorn** reads the Chrome log list, tails every usable or qualified
-  Static CT log from its current size, parses each entry, and stores the
-  certificates whose DNS names equal, or are subdomains of, a watched FQDN.
+  Static CT log whose temporal interval has not ended, from its current size,
+  parses each entry, and stores the certificates whose DNS names equal, or are
+  subdomains of, a watched FQDN. The temporal interval bounds the expiry date
+  of the certificates a shard accepts, so shards whose interval starts in the
+  future are tailed too: they already receive today's certificates.
 - **mcp-ct** reads the API to answer questions about a domain's certificates.
 
 A name matches a watched FQDN when it is equal to it or one of its subdomains;

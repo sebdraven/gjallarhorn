@@ -57,14 +57,16 @@ type tiledLog struct {
 	MonitoringURL    string                     `json:"monitoring_url"`
 	State            map[string]json.RawMessage `json:"state"`
 	TemporalInterval *struct {
-		StartInclusive time.Time `json:"start_inclusive"`
-		EndExclusive   time.Time `json:"end_exclusive"`
+		EndExclusive time.Time `json:"end_exclusive"`
 	} `json:"temporal_interval"`
 }
 
 // Parse returns the tiled logs that are usable or qualified and whose temporal
-// interval contains now. Logs without a temporal interval are kept. Entries
-// that pass the filters but are malformed are returned in skipped.
+// interval has not ended. The interval bounds the NotAfter of accepted
+// certificates, not the period the log is active: shards whose interval starts
+// in the future already receive today's certificates, so start_inclusive is
+// ignored. Logs without a temporal interval are kept. Entries that pass the
+// filters but are malformed are returned in skipped.
 func Parse(data []byte, now time.Time) (logs []Log, skipped []error, err error) {
 	var ll logList
 	if err := json.Unmarshal(data, &ll); err != nil {
@@ -76,7 +78,7 @@ func Parse(data []byte, now time.Time) (logs []Log, skipped []error, err error) 
 			if !keptStates[state] {
 				continue
 			}
-			if ti := tl.TemporalInterval; ti != nil && (now.Before(ti.StartInclusive) || !now.Before(ti.EndExclusive)) {
+			if ti := tl.TemporalInterval; ti != nil && !now.Before(ti.EndExclusive) {
 				continue
 			}
 			l, err := tl.toLog(op.Name, state)

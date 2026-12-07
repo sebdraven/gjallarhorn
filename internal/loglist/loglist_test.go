@@ -163,7 +163,7 @@ func TestParseFiltersByStateAndInterval(t *testing.T) {
 			t.Errorf("%s: URL %q lacks trailing slash", l.Description, l.URL)
 		}
 	}
-	want := []string{ids["USABLE"], ids["QUALIFIED"], ids["NOINTERVAL"]}
+	want := []string{ids["USABLE"], ids["QUALIFIED"], ids["NOINTERVAL"], ids["FUTURE"]}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
