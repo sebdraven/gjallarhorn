@@ -61,7 +61,9 @@ curl -s localhost:8080/healthz
 ```
 
 The API is published on `127.0.0.1:${GJALLARHORN_HOST_PORT:-8080}` only. Logs
-are JSON on stderr.
+are JSON on stderr; each tailer logs a `tail progress` line at most once a
+minute while it advances. Docker rotates each container's log at 50 MB and
+keeps five files.
 
 ## API
 
