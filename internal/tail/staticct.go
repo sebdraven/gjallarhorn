@@ -6,6 +6,7 @@ import (
 	"iter"
 	"log/slog"
 	"math/rand/v2"
+	"regexp"
 	"time"
 
 	"filippo.io/sunlight"
@@ -26,22 +27,29 @@ type EntrySource interface {
 }
 
 type Options struct {
-	FlushEvery    int           // commit after this many entries
-	FlushInterval time.Duration // or after this much time, whichever comes first
-	PollInterval  time.Duration // wait between checkpoints once caught up
-	MinBackoff    time.Duration
-	MaxBackoff    time.Duration
-	CommitTimeout time.Duration
+	FlushEvery      int           // commit after this many entries
+	FlushInterval   time.Duration // or after this much time, whichever comes first
+	PollInterval    time.Duration // wait between checkpoints once caught up
+	MinBackoff      time.Duration
+	MaxBackoff      time.Duration
+	CommitTimeout   time.Duration
+	SummaryInterval time.Duration // at most one progress line per interval
+
+	// Immediate retries, on a new checkpoint, after a 404 on a partial tile.
+	PartialTileRetries int
 }
 
 func DefaultOptions() Options {
 	return Options{
-		FlushEvery:    4096,
-		FlushInterval: 5 * time.Second,
-		PollInterval:  10 * time.Second,
-		MinBackoff:    5 * time.Second,
-		MaxBackoff:    10 * time.Minute,
-		CommitTimeout: 30 * time.Second,
+		FlushEvery:      4096,
+		FlushInterval:   5 * time.Second,
+		PollInterval:    10 * time.Second,
+		MinBackoff:      5 * time.Second,
+		MaxBackoff:      10 * time.Minute,
+		CommitTimeout:   30 * time.Second,
+		SummaryInterval: time.Minute,
+
+		PartialTileRetries: 3,
 	}
 }
 
@@ -53,23 +61,35 @@ type StaticCT struct {
 	watch  *match.Live
 	logger *slog.Logger
 	opts   Options
+	now    func() time.Time
 
 	loaded      bool
 	known       bool
 	next        int64
 	parseErrors int64
+
+	// progress since the last summary line
+	lastSummary time.Time
+	sumEntries  int64
+	sumMatches  int
 }
 
 func NewStaticCT(l loglist.Log, src EntrySource, st Store, watch *match.Live, logger *slog.Logger, opts Options) *StaticCT {
-	return &StaticCT{log: l, src: src, store: st, watch: watch, logger: logger, opts: opts}
+	return &StaticCT{log: l, src: src, store: st, watch: watch, logger: logger, opts: opts, now: time.Now}
 }
 
 func (t *StaticCT) Run(ctx context.Context) {
 	backoff := t.opts.MinBackoff
+	partialRetries := 0
 	for {
 		err := t.cycle(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if isPartialTileNotFound(err) && partialRetries < t.opts.PartialTileRetries {
+			partialRetries++
+			t.logger.Debug("partial tile gone, retrying on a new checkpoint", "err", err, "retry", partialRetries)
+			continue
 		}
 		wait := t.opts.PollInterval
 		if err != nil {
@@ -81,6 +101,7 @@ func (t *StaticCT) Run(ctx context.Context) {
 			}
 		} else {
 			backoff = t.opts.MinBackoff
+			partialRetries = 0
 		}
 		select {
 		case <-ctx.Done():
@@ -103,6 +124,9 @@ func (t *StaticCT) cycle(ctx context.Context) error {
 	tree, err := t.src.Checkpoint(ctx)
 	if err != nil {
 		return fmt.Errorf("fetching checkpoint: %w", err)
+	}
+	if err := t.recordCheckpoint(ctx, tree.N); err != nil {
+		return fmt.Errorf("recording checkpoint: %w", err)
 	}
 
 	if !t.known {
@@ -183,8 +207,33 @@ func (t *StaticCT) commit(ctx context.Context, next, size int64, sightings []sto
 		t.logger.Debug("progress committed", "next_index", next, "checkpoint_size", size,
 			"matches", len(sightings), "parse_errors", t.parseErrors)
 	}
+	if t.known {
+		t.sumEntries += next - t.next
+		t.sumMatches += len(sightings)
+	}
 	t.next = next
+	t.summarize(size)
 	return nil
+}
+
+// summarize logs at most once per SummaryInterval, and only if entries were processed.
+func (t *StaticCT) summarize(size int64) {
+	now := t.now()
+	if t.lastSummary.IsZero() {
+		t.lastSummary = now
+	}
+	if t.sumEntries == 0 || now.Sub(t.lastSummary) < t.opts.SummaryInterval {
+		return
+	}
+	t.logger.Info("tail progress", "next_index", t.next, "checkpoint_size", size, "lag", size-t.next,
+		"entries", t.sumEntries, "matches", t.sumMatches, "parse_errors", t.parseErrors)
+	t.lastSummary, t.sumEntries, t.sumMatches = now, 0, 0
+}
+
+func (t *StaticCT) recordCheckpoint(ctx context.Context, size int64) error {
+	cctx, cancel := context.WithTimeout(ctx, t.opts.CommitTimeout)
+	defer cancel()
+	return t.store.RecordCheckpoint(cctx, t.log.ID, t.log.URL, size)
 }
 
 func (t *StaticCT) recordError(ctx context.Context, cause error) error {
@@ -193,18 +242,29 @@ func (t *StaticCT) recordError(ctx context.Context, cause error) error {
 	return t.store.RecordError(cctx, t.log.ID, t.log.URL, cause)
 }
 
+// partialTile404 matches the error torchwood returns for a non-200, non-retried
+// response, "<path>: unexpected status code <code>", on a partial tile path.
+var partialTile404 = regexp.MustCompile(`\.p/\d+: unexpected status code 404\b`)
+
+// isPartialTileNotFound reports a 404 on a partial tile, which a growing log
+// may have replaced with the full tile since the checkpoint was read.
+func isPartialTileNotFound(err error) bool {
+	return err != nil && partialTile404.MatchString(err.Error())
+}
+
 type sunlightSource struct {
 	c *sunlight.Client
 }
 
-// NewSunlightSource builds an EntrySource without an on-disk tile cache.
+// NewSunlightSource builds an EntrySource without an on-disk tile cache. The
+// client logs only warnings and errors, unless logger is enabled for debug.
 func NewSunlightSource(l loglist.Log, userAgent string, concurrency int, logger *slog.Logger) (EntrySource, error) {
 	c, err := sunlight.NewClient(&sunlight.ClientConfig{
 		MonitoringPrefix: l.URL,
 		PublicKey:        l.PublicKey,
 		UserAgent:        userAgent,
 		ConcurrencyLimit: concurrency,
-		Logger:           logger,
+		Logger:           slog.New(newMinLevelHandler(logger.Handler(), slog.LevelWarn)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating sunlight client for %s: %w", l.URL, err)
